@@ -1,0 +1,23 @@
+__pycache__/
+*.pyc
+*.pyo
+
+widget_state*.json
+usage_advisor_history.json
+
+dist/**/widget_state.json
+dist/**/usage_advisor_history.json
+
+*.tmp
+*.log
+*.rar
+*.bak
+*.bak-*
+
+# build artifacts -- the exe ships as a Release asset, not in git
+build/
+dist/
+*.spec
+
+# stale pre-rename source (kept locally, not published)
+claude_usage_widget.pyw
