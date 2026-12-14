@@ -17,6 +17,13 @@ efficiency score, and short, honest usage advice.
 - **Advice**: near-limit survival tips, Opus-vs-Sonnet balance, saver gaps, and —
   for Codex — task-type detection and burn/cache diagnostics.
 - **Tray mode, run-at-startup, always-on-top** toggles (right-click the widget).
+- **Claude auto-cleanup switch** (right-click the widget) for the
+  [Tollgate](https://github.com/Sdomit/claude-tollgate) hooks: pick a compaction point
+  (150k to 400k tokens) and turn it on or off. When on, Tollgate has Claude write a
+  handoff file at 80% of that point and Claude Code compacts by itself at the point.
+  The widget cannot compact a session and neither can a hook; Claude Code does that part.
+- **Tollgate line**: the last 7 days of what the Tollgate hooks measured (median
+  session baseline, oversized reads denied, cleanups fired). Blank until Tollgate has logged something.
 
 ## What it reads, and what it does NOT do
 
@@ -32,6 +39,13 @@ This tool handles your local AI credentials. In plain terms:
   `api.anthropic.com` and `platform.claude.com`.
 - It **never** transmits your credentials, tokens, or usage anywhere else. There is
   no telemetry, no third-party server, no analytics.
+- It reads `~/.claude/tollgate-stats.jsonl` (numbers logged by the Tollgate hooks) if it exists.
+- The auto-cleanup switch is the only thing that writes outside the app folder and the
+  credentials file. It writes `~/.claude/tollgate.json`, and it sets or removes one key,
+  `autoCompactWindow`, in `~/.claude/settings.json`. Before its first change to
+  `settings.json` it saves a copy as `settings.json.widget-bak`. Turning the switch off
+  removes the key only if the widget wrote that value. Until you use the switch, neither
+  file is touched.
 - Window position, settings, and a small local advisor history are stored beside the
   app (`widget_state.json`, `usage_advisor_history.json`) and are git-ignored.
 
