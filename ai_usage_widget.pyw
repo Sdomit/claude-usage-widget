@@ -12,7 +12,7 @@ import time
 import tkinter as tk
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 try:
     import pystray
@@ -23,6 +23,11 @@ except Exception:
 
 CLAUDE_DIR = os.path.join(os.path.expanduser("~"), ".claude")
 CLAUDE_CRED_PATH = os.path.join(CLAUDE_DIR, ".credentials.json")
+CLAUDE_SETTINGS_PATH = os.path.join(CLAUDE_DIR, "settings.json")
+# Shared with the Tollgate hooks (github.com/Sdomit/claude-tollgate): they read the config and write the stats.
+TOLLGATE_CONFIG = os.path.join(CLAUDE_DIR, "tollgate.json")
+TOLLGATE_STATS = os.path.join(CLAUDE_DIR, "tollgate-stats.jsonl")
+COMPACT_PRESETS = (150000, 200000, 300000, 400000)
 CODEX_DIR = os.path.join(os.path.expanduser("~"), ".codex")
 CODEX_AUTH_PATH = os.path.join(CODEX_DIR, "auth.json")
 CODEX_CONFIG_PATH = os.path.join(CODEX_DIR, "config.toml")
@@ -238,6 +243,75 @@ def decode_jwt_payload(token):
 def read_json(path):
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
+
+
+def write_json_atomic(path, obj):
+    tmp = path + ".widget-tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:  # LF, as Claude Code writes settings.json
+        json.dump(obj, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def read_tollgate():
+    try:
+        cfg = read_json(TOLLGATE_CONFIG)
+    except (OSError, ValueError):
+        return {}
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def set_auto_cleanup(enabled, compact_at):
+    """Two switches for one feature. Tollgate's Stop hook reads tollgate.json and has Claude write a
+    handoff at 80% of compact_at; Claude Code itself compacts at autoCompactWindow in settings.json.
+    Turning it off removes autoCompactWindow only if this function wrote that value."""
+    cfg = read_tollgate()
+    ours = cfg.get("compact_at")
+    cfg.update(auto_cleanup=bool(enabled), cleanup_threshold=int(compact_at * 0.8), compact_at=int(compact_at))
+    write_json_atomic(TOLLGATE_CONFIG, cfg)
+    try:
+        settings = read_json(CLAUDE_SETTINGS_PATH)
+    except (OSError, ValueError):
+        return  # missing or not valid JSON: never create or repair settings.json from here
+    if not isinstance(settings, dict):
+        return
+    current = settings.get("autoCompactWindow")
+    if enabled and current != compact_at:
+        settings["autoCompactWindow"] = int(compact_at)
+    elif not enabled and current is not None and current == ours:
+        del settings["autoCompactWindow"]
+    else:
+        return
+    backup = CLAUDE_SETTINGS_PATH + ".widget-bak"
+    if not os.path.exists(backup):
+        shutil.copy2(CLAUDE_SETTINGS_PATH, backup)
+    write_json_atomic(CLAUDE_SETTINGS_PATH, settings)
+
+
+def tollgate_headline(days=7):
+    """Measured by the Tollgate hooks: median session baseline (input tokens of the first model call),
+    denied oversized reads and auto-cleanup triggers over the last days."""
+    since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+    bases, denied, cleanups = [], 0, 0
+    try:
+        with open(TOLLGATE_STATS, "r", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(e, dict) or str(e.get("t", "")) < since:
+                    continue
+                if e.get("e") == "base" and isinstance(e.get("n"), int):
+                    bases.append(e["n"])
+                denied += e.get("e") == "deny"
+                cleanups += e.get("e") == "cleanup"
+    except OSError:
+        return ""
+    if not (bases or denied or cleanups):
+        return ""
+    base = "baseline %dk" % (sorted(bases)[len(bases) // 2] // 1000) if bases else "no baseline yet"
+    return "%dd: %s, %d reads denied, %d cleanups" % (days, base, denied, cleanups)
 
 
 def read_claude_creds():
@@ -1686,6 +1760,9 @@ class Widget:
         self.advice_box = tk.Frame(self.root, bg=BG)
         self.advice_box.pack(fill="x", padx=12)
 
+        self.tollgate = tk.Label(self.root, text="", bg=BG, fg=DIM, font=("Segoe UI", 7), anchor="w",
+                                 justify="left", wraplength=WIDGET_WIDTH - 24)
+        self.tollgate.pack(fill="x", padx=12, pady=(6, 0))
         self.status = tk.Label(self.root, text="loading...", bg=BG, fg=DIM, font=("Segoe UI", 7), anchor="w")
         self.status.pack(fill="x", padx=12, pady=(6, 8))
         self.advisor_history = load_advisor_history()
@@ -1708,6 +1785,18 @@ class Widget:
         )
         self.topmost_var = tk.BooleanVar(value=self.topmost)
         menu.add_checkbutton(label="Always on top", variable=self.topmost_var, command=self.toggle_topmost)
+        menu.add_separator()
+        cleanup = read_tollgate()
+        self.cleanup_var = tk.BooleanVar(value=cleanup.get("auto_cleanup") is True)
+        menu.add_checkbutton(label="Claude auto-cleanup (handoff, then compact)",
+                             variable=self.cleanup_var, command=self.apply_cleanup)
+        self.compact_var = tk.IntVar(
+            value=cleanup["compact_at"] if cleanup.get("compact_at") in COMPACT_PRESETS else 200000)
+        points = tk.Menu(menu, tearoff=0, bg=CARD, fg=FG, activebackground=ACCENT)
+        for tokens in COMPACT_PRESETS:
+            points.add_radiobutton(label="Compact at %dk tokens" % (tokens // 1000), variable=self.compact_var,
+                                   value=tokens, command=self.apply_cleanup)
+        menu.add_cascade(label="Auto-cleanup point", menu=points)
         menu.add_separator()
         menu.add_command(label="Close", command=self.quit)
         self.menu = menu
@@ -1782,6 +1871,24 @@ class Widget:
             capture_output=True, text=True, timeout=15,
             creationflags=0x08000000,
         )
+
+    def apply_cleanup(self):
+        try:
+            set_auto_cleanup(self.cleanup_var.get(), self.compact_var.get())
+        except OSError:
+            pass
+        self.refresh_tollgate()
+        self.resize()
+
+    def refresh_tollgate(self):
+        cfg = read_tollgate()  # re-read: the file can also be edited by hand
+        on = cfg.get("auto_cleanup") is True
+        self.cleanup_var.set(on)
+        if cfg.get("compact_at") in COMPACT_PRESETS:
+            self.compact_var.set(cfg["compact_at"])
+        state = "ON at %dk" % (self.compact_var.get() // 1000) if on else "off"
+        self.tollgate.config(text=" | ".join(filter(None, ["auto-cleanup " + state, tollgate_headline()])),
+                             fg=GREEN if on else DIM)
 
     def toggle_topmost(self):
         self.topmost = bool(self.topmost_var.get())
@@ -2033,6 +2140,7 @@ class Widget:
                 self.status.config(text="updated " + now_text, fg=DIM)
 
             self.refresh_alert()
+            self.refresh_tollgate()
             self.resize()
         finally:
             self.schedule_next_poll()
