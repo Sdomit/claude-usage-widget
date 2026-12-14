@@ -23,6 +23,7 @@ except Exception:
 
 CLAUDE_DIR = os.path.join(os.path.expanduser("~"), ".claude")
 CLAUDE_CRED_PATH = os.path.join(CLAUDE_DIR, ".credentials.json")
+CLAUDE_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".claude.json")
 CLAUDE_SETTINGS_PATH = os.path.join(CLAUDE_DIR, "settings.json")
 # Shared with the Tollgate hooks (github.com/Sdomit/claude-tollgate): they read the config and write the stats.
 TOLLGATE_CONFIG = os.path.join(CLAUDE_DIR, "tollgate.json")
@@ -72,6 +73,8 @@ MODE_PORTS = {"both": 48917, "claude": 48918, "codex": 48919}
 MODE_TITLES = {"both": "AI USAGE", "claude": "CLAUDE USAGE", "codex": "CODEX USAGE"}
 MODE_PROVIDERS = {"both": ("claude", "codex"), "claude": ("claude",), "codex": ("codex",)}
 STATUS_COLOR = {"on": GREEN, "cfg": YELLOW, "off": RED}
+_rtk_available = None
+_claude_optimizer_config_cache = (None, None)
 
 # Run-at-startup is a Startup-folder shortcut (.lnk). The widget only READS
 # whether that shortcut exists -- it never writes an autostart entry itself.
@@ -170,6 +173,62 @@ def scan_processes():
     return out
 
 
+def rtk_available():
+    global _rtk_available
+    if _rtk_available is None:
+        _rtk_available = False
+        try:
+            rtk = shutil.which("rtk")
+            if not rtk or rtk.lower().endswith(".ps1"):
+                rtk = shutil.which("rtk.cmd")
+            if rtk and not rtk.lower().endswith(".ps1"):
+                cmd = [rtk, "gain"]
+                if rtk.lower().endswith(".cmd"):
+                    cmd = f'cmd /d /s /c ""{rtk}" gain"'
+                _rtk_available = subprocess.run(
+                    cmd, capture_output=True, timeout=3,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                ).returncode == 0
+        except Exception:
+            pass
+    return _rtk_available
+
+
+def claude_optimizer_config():
+    global _claude_optimizer_config_cache
+    paths = (CLAUDE_CONFIG_PATH, CLAUDE_SETTINGS_PATH)
+    mtimes = []
+    for path in paths:
+        try:
+            mtimes.append(os.stat(path).st_mtime_ns)
+        except OSError:
+            mtimes.append(None)
+    if mtimes == _claude_optimizer_config_cache[0]:
+        return _claude_optimizer_config_cache[1]
+
+    configs = []
+    for path, mtime in zip(paths, mtimes):
+        try:
+            config = read_json(path) if mtime is not None else {}
+        except (OSError, ValueError, RecursionError):
+            config = {}
+        configs.append(config if isinstance(config, dict) else {})
+    config, settings = configs
+    servers = config.get("mcpServers")
+    plugins = settings.get("enabledPlugins")
+    permissions = settings.get("permissions")
+    deny = permissions.get("deny") if isinstance(permissions, dict) else None
+    codebase_mem = isinstance(servers, dict) and any("codebase-memory" in name for name in servers)
+    if isinstance(plugins, dict):
+        codebase_mem = codebase_mem or any(
+            name.startswith("codebase-memory@") and enabled is True for name, enabled in plugins.items())
+    read_deny = isinstance(deny, list) and any(isinstance(rule, str) and rule.startswith("Read(") for rule in deny)
+    tollgate = isinstance(plugins, dict) and plugins.get("tollgate@tollgate") is True
+    result = (codebase_mem, read_deny, tollgate)
+    _claude_optimizer_config_cache = (mtimes, result)
+    return result
+
+
 def claude_optimizer_checks():
     procs = scan_processes()
     checks = []
@@ -180,49 +239,17 @@ def claude_optimizer_checks():
             level = f.read().strip()
     except OSError:
         pass
-    checks.append(("caveman " + level if level else "caveman", "on" if level else "off"))
+    checks.append(("caveman " + level if level and level != "caveman" else "caveman", "on" if level else "off"))
 
-    rtk = shutil.which("rtk") or shutil.which("rtk.cmd") or shutil.which("rtk.ps1")
-    checks.append(("rtk", "on" if rtk else "off"))
+    checks.append(("rtk", "on" if rtk_available() else "off"))
+    checks.append(("headroom", "on" if "headroom" in procs else "off"))
 
-    hr = "off"
-    try:
-        with open(os.path.join(CLAUDE_DIR, "headroom-config.json"), encoding="utf-8") as f:
-            cfg = json.load(f)
-        if cfg.get("compression", {}).get("enabled"):
-            hr = "cfg"
-            if "headroom" in procs:
-                hr = "on"
-            else:
-                s = socket.socket()
-                s.settimeout(0.5)
-                try:
-                    s.connect(("127.0.0.1", cfg.get("port", 3457)))
-                    hr = "on"
-                except OSError:
-                    pass
-                finally:
-                    s.close()
-    except (OSError, ValueError):
-        pass
-    checks.append(("headroom", hr))
-
-    cm = "off"
-    try:
-        with open(os.path.join(CLAUDE_DIR, ".mcp.json"), encoding="utf-8") as f:
-            if "codebase-memory" in f.read():
-                cm = "on" if "codebase-memory" in procs else "cfg"
-    except OSError:
-        pass
+    codebase_mem, read_deny, tollgate = claude_optimizer_config()
+    cm = ("on" if "codebase-memory" in procs else "cfg") if codebase_mem else "off"
     checks.append(("codebase mem", cm))
-
-    ccr = "off"
-    if os.path.exists(os.path.join(CLAUDE_DIR, "ccr-config.json")):
-        ccr = "on" if "claude-code-router" in procs else "cfg"
-    checks.append(("ccr router", ccr))
-
-    ig = os.path.exists(os.path.join(CLAUDE_DIR, ".claudeignore"))
-    checks.append(("claudeignore", "on" if ig else "off"))
+    checks.append(("ccr router", "on" if "claude-code-router" in procs else "off"))
+    checks.append(("read deny", "on" if read_deny else "off"))
+    checks.append(("tollgate", "on" if tollgate else "off"))
     return checks
 
 
@@ -1270,7 +1297,8 @@ def claude_usage_advice(data, checks, history=None):
     if not snapshot:
         return []
     history = history or []
-    check_map = {name.split(" ", 1)[0]: state for name, state in checks}
+    check_map = {name if name == "read deny" else name.split(" ", 1)[0]: state
+                 for name, state in checks}
     five_hour = snapshot.get("five_hour") or 0.0
     week_all = snapshot.get("seven_day") or 0.0
     week_opus = snapshot.get("seven_day_opus") or 0.0
@@ -1321,14 +1349,10 @@ def claude_usage_advice(data, checks, history=None):
             advice.append(advice_entry(
                 86, YELLOW,
                 "Caveman mode is off. Enabling it trims output tokens on every turn."))
-        if check_map.get("claudeignore") == "off":
+        if check_map.get("read deny") == "off":
             advice.append(advice_entry(
                 84, YELLOW,
-                "No .claudeignore. Adding one keeps repo files out of each request."))
-        if check_map.get("headroom") == "off":
-            advice.append(advice_entry(
-                80, YELLOW,
-                "Headroom compression is off; it can trim repeated context under load."))
+                "No Read deny rules in settings.json. They keep binaries and dependency folders out of reads."))
         if check_map.get("codebase") == "off":
             advice.append(advice_entry(
                 78, YELLOW,

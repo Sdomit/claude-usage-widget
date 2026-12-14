@@ -11,8 +11,8 @@ efficiency score, and short, honest usage advice.
 - **Recovery bar**: when a limit is hit, the bar turns purple and drains back to
   green as the window resets, so you can see when access returns.
 - **Token savers panel**: shows which optimizers are active (caveman, rtk, headroom,
-  codebase-memory MCP, ccr router, .claudeignore for Claude; prompt cache, model,
-  standard mode for Codex).
+  codebase-memory MCP, ccr router, Read deny rules, Tollgate for Claude; prompt
+  cache, model, standard mode for Codex).
 - **Efficiency score (0-100, heuristic)** per provider with a trend sparkline.
 - **Advice**: near-limit survival tips, Opus-vs-Sonnet balance, saver gaps, and —
   for Codex — task-type detection and burn/cache diagnostics.
