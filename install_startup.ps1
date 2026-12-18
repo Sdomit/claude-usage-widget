@@ -1,10 +1,10 @@
-# Create or remove the AI Usage Widget auto-start shortcut.
+# Create or remove the Tollgate auto-start shortcut.
 # Run from a normal PowerShell window (a trusted shell), e.g.:
 #   powershell -ExecutionPolicy Bypass -File install_startup.ps1
 #   powershell -ExecutionPolicy Bypass -File install_startup.ps1 -Mode claude
 #   powershell -ExecutionPolicy Bypass -File install_startup.ps1 -Remove
 #
-# Prefers the built exe (dist\AI Usage Widget\AI Usage Widget.exe); falls back
+# Prefers the built exe (dist\Tollgate\Tollgate.exe); falls back
 # to pythonw + ai_usage_widget.pyw if the exe is not present.
 #
 # The shortcut is created by this shell, NOT by the widget process. A
@@ -21,14 +21,16 @@ param(
 $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $suffix = if ($Mode -eq "both") { "" } else { "-$Mode" }
 $flag   = if ($Mode -eq "both") { "" } else { " --$Mode" }
-$link   = Join-Path ([Environment]::GetFolderPath('Startup')) "AI Usage Widget$suffix.lnk"
+$link   = Join-Path ([Environment]::GetFolderPath('Startup')) "Tollgate$suffix.lnk"
+$legacyLink = Join-Path ([Environment]::GetFolderPath('Startup')) "AI Usage Widget$suffix.lnk"
 
 if ($Remove) {
-    if (Test-Path $link) { Remove-Item $link -Force; "removed $link" } else { "no shortcut to remove" }
+    if (Test-Path $link) { Remove-Item $link -Force; "removed $link" } elseif (-not (Test-Path $legacyLink)) { "no shortcut to remove" }
+    if (Test-Path $legacyLink) { Remove-Item $legacyLink -Force; "removed $legacyLink" }
     return
 }
 
-$exe = Join-Path $dir "dist\AI Usage Widget\AI Usage Widget.exe"
+$exe = Join-Path $dir "dist\Tollgate\Tollgate.exe"
 if (Test-Path $exe) {
     $target  = $exe
     $args    = $flag.Trim()
@@ -50,4 +52,5 @@ $sc.WorkingDirectory = $workdir
 $sc.WindowStyle = 7
 $sc.Description = "AI usage tracker (Claude + Codex)"
 $sc.Save()
+if (Test-Path $legacyLink) { Remove-Item $legacyLink -Force; "removed $legacyLink" }
 "created $link -> $target $args"
