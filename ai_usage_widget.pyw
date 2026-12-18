@@ -99,6 +99,11 @@ else:
 
 def startup_shortcut_path(mode):
     suffix = "" if mode == "both" else "-" + mode
+    return os.path.join(STARTUP_DIR, "Tollgate%s.lnk" % suffix)
+
+
+def legacy_startup_shortcut_path(mode):
+    suffix = "" if mode == "both" else "-" + mode
     return os.path.join(STARTUP_DIR, "AI Usage Widget%s.lnk" % suffix)
 
 
@@ -129,10 +134,11 @@ def startup_enabled(mode):
 
 
 def disable_startup(mode):
-    try:
-        os.remove(startup_shortcut_path(mode))
-    except OSError:
-        pass
+    for link in (startup_shortcut_path(mode), legacy_startup_shortcut_path(mode)):
+        try:
+            os.remove(link)
+        except OSError:
+            pass
 
 CODEX_CREDIT_RATES = {
     "gpt-5.5": {"input": 125.0, "cached": 12.5, "output": 750.0},
@@ -1884,6 +1890,10 @@ class Widget:
     def create_startup_shortcut(self):
         target, args = startup_launch(self.mode)
         link = startup_shortcut_path(self.mode)
+        try:
+            os.remove(legacy_startup_shortcut_path(self.mode))
+        except FileNotFoundError:
+            pass
         ps = (
             "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');"
             "$s.TargetPath='%s';$s.Arguments='%s';"

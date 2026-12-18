@@ -1,4 +1,6 @@
-# AI Usage Widget
+# Tollgate
+
+Previously named AI Usage Widget.
 
 A small always-on-top desktop widget (Windows) that tracks **Claude** and **Codex**
 usage limits in real time, with a live reset countdown, optimizer/saver status, an
@@ -55,8 +57,8 @@ Read the source — it is a single file: [`ai_usage_widget.pyw`](ai_usage_widget
 
 ### Option A — packaged exe (no Python needed)
 
-Download `AI-Usage-Widget.zip` from the [latest Release](../../releases/latest),
-unzip, and run `AI Usage Widget.exe`. It is a folder app — keep the files together.
+Download `Tollgate.zip` from the [latest Release](../../releases/latest),
+unzip, and run `Tollgate.exe`. It is a folder app — keep the files together.
 
 ### Option B — from source
 
@@ -89,7 +91,7 @@ you don't trust a prebuilt exe, run from source instead (Option B).
 
 ```powershell
 pip install pyinstaller
-python -m PyInstaller --noconfirm --onedir --windowed --name "AI Usage Widget" `
+python -m PyInstaller --noconfirm --onedir --windowed --name "Tollgate" `
   --icon icon.ico --hidden-import pystray._win32 ai_usage_widget.pyw
 ```
 
